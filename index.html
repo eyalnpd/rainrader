@@ -697,6 +697,9 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px -a
 .leaflet-control-attribution{background:rgba(0,0,0,.45)!important;color:#9fb0c1!important;font-size:9px!important}
 .leaflet-control-attribution a{color:#9fb0c1!important}
 .leaflet-bottom{bottom:calc(env(safe-area-inset-bottom) + 112px)}
+.fc{filter:blur(4px)}
+.nc{filter:blur(5px)}
+.radar img{image-rendering:auto}
 .me{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 0 0 2px rgba(59,130,246,.35),0 2px 6px rgba(0,0,0,.5)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -724,18 +727,85 @@ const TILE='https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/';
 const INIT_JSON='https://mesonet.agron.iastate.edu/data/gis/images/4326/hrrr/refd_1080.json';
 const OBS_AGES=[30,20,10,0];          // minutes ago, observed
 const FC_STEP=15, FC_SPAN=240;         // forecast every 15 min, up to 4 h
-const OPACITY=.78;
+const OPACITY=.78, NC_MAX=90, MOT_DT=27;
 
-const map=L.map('map',{zoomControl:false,attributionControl:false,zoomSnap:.5,minZoom:4,maxZoom:11}).setView([39.5,-98.5],4);
-L.control.attribution({prefix:false}).addAttribution('© OSM © CARTO · NOAA MRMS/HRRR via IEM').addTo(map);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{subdomains:'abcd',maxZoom:19,detectRetina:false}).addTo(map);
+const map=L.map('map',{zoomControl:false,attributionControl:false,zoomSnap:.5,minZoom:4,maxZoom:14}).setView([39.5,-98.5],4);
+L.control.attribution({prefix:false}).addAttribution('Esri · NOAA MRMS/HRRR via IEM').addTo(map);
+const ESRI='https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
+L.tileLayer(ESRI+'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:16,maxZoom:19}).addTo(map);
+map.createPane('labels').style.zIndex=650; map.getPane('labels').style.pointerEvents='none';
+L.tileLayer(ESRI+'World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',{pane:'labels',maxNativeZoom:16,maxZoom:19}).addTo(map);
 
 const $=id=>document.getElementById(id);
 const pad=(n,l=2)=>String(n).padStart(l,'0');
 const fmtT=d=>d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const stamp=d=>d.getUTCFullYear()+pad(d.getUTCMonth()+1)+pad(d.getUTCDate())+pad(d.getUTCHours())+pad(d.getUTCMinutes());
 
-let frames=[], layers=[], idx=0, playing=true, timer=null, initTime=null, builtAt=0, userTouched=false;
+let motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
+let frames=[], layers=[], idx=0, playing=false, timer=null, initTime=null, builtAt=0, userTouched=false;
+
+
+const imgCache=new Map();
+function loadImg(url,cors){
+  const k=url+(cors?'|c':'');
+  let p=imgCache.get(k);
+  if(!p){ p=new Promise(res=>{const im=new Image(); if(cors) im.crossOrigin='anonymous'; im.onload=()=>res(im); im.onerror=()=>res(null); im.src=url;}); imgCache.set(k,p); }
+  return p;
+}
+const NOW_NAME='nexrad-n0q-900913';
+const tileUrl=(name,z,x,y)=>TILE+name+'/'+z+'/'+x+'/'+y+'.png';
+const NC=L.GridLayer.extend({
+  createTile(c,done){
+    const cv=document.createElement('canvas'); cv.width=cv.height=256;
+    const ctx=cv.getContext('2d'), o=this.options, k=Math.pow(2,c.z-7);
+    const sx=o.vx*o.lead*k, sy=o.vy*o.lead*k, jobs=[];
+    const iC=Math.round(-sx/256), jC=Math.round(-sy/256);
+    for(let i=iC-1;i<=iC+1;i++) for(let j=jC-1;j<=jC+1;j++){
+      const ox=i*256+sx, oy=j*256+sy;
+      if(ox>=256||ox+256<=0||oy>=256||oy+256<=0) continue;
+      jobs.push(loadImg(tileUrl(NOW_NAME,c.z,c.x+i,c.y+j)).then(im=>{ if(im) ctx.drawImage(im,ox,oy); }));
+    }
+    Promise.all(jobs).then(()=>done(null,cv));
+    return cv;
+  }
+});
+function ssd(A,B,W,H,sx,sy){
+  let sum=0,n=0;
+  const x0=Math.max(0,sx), x1=Math.min(W,W+sx), y0=Math.max(0,sy), y1=Math.min(H,H+sy);
+  for(let y=y0;y<y1;y++){ const a=y*W, b=(y-sy)*W-sx; for(let x=x0;x<x1;x++){ const d=A[a+x]-B[b+x]; sum+=d*d; } n+=x1-x0; }
+  return n>W*H*.4 ? sum/n : Infinity;
+}
+function down(M,W,f){ const w=W/f, O=new Float32Array(w*w); for(let y=0;y<W;y++) for(let x=0;x<W;x++) O[((y/f)|0)*w+((x/f)|0)]+=M[y*W+x]; for(let i=0;i<O.length;i++) O[i]/=f*f; return O; }
+async function getMotion(lat,lon){
+  try{
+    const n=128, r=lat*Math.PI/180;
+    const cx=Math.floor((lon+180)/360*n), cy=Math.floor((1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*n);
+    const W=768, masks=[];
+    for(const name of [NOW_NAME,NOW_NAME+'-m30m']){
+      const cv=document.createElement('canvas'); cv.width=cv.height=W; const cx2=cv.getContext('2d',{willReadFrequently:true});
+      const loads=[]; let ok=0;
+      for(let i=-1;i<=1;i++) for(let j=-1;j<=1;j++) loads.push(loadImg(tileUrl(name,7,cx+i,cy+j),true).then(im=>{ if(im){ cx2.drawImage(im,(i+1)*256,(j+1)*256); ok++; } }));
+      await Promise.all(loads);
+      if(ok<5) return null;
+      const d=cx2.getImageData(0,0,W,W).data, M=new Uint8Array(W*W);
+      for(let p=0;p<W*W;p++) M[p]=d[p*4+3]>20?1:0;
+      masks.push(M);
+    }
+    const [A,B]=masks;
+    let cnt=0; for(let p=0;p<A.length;p++) cnt+=A[p]; if(cnt<600) return {none:true};
+    const a4=down(A,W,4), b4=down(B,W,4), w4=W/4;
+    let best=Infinity,bx=0,by=0,s0=ssd(a4,b4,w4,w4,0,0);
+    for(let sy=-20;sy<=20;sy++) for(let sx=-20;sx<=20;sx++){ const s=ssd(a4,b4,w4,w4,sx,sy); if(s<best){best=s;bx=sx;by=sy;} }
+    const Af=Float32Array.from(A), Bf=Float32Array.from(B);
+    let fb=Infinity,fx=bx*4,fy=by*4;
+    for(let sy=by*4-4;sy<=by*4+4;sy++) for(let sx=bx*4-4;sx<=bx*4+4;sx++){ const s=ssd(Af,Bf,W,W,sx,sy); if(s<fb){fb=s;fx=sx;fy=sy;} }
+    const mpp=156543.03*Math.cos(r)/128;
+    const vx=fx/MOT_DT, vy=fy/MOT_DT, kmh=Math.hypot(vx,vy)*mpp*60/1000;
+    const brg=(Math.atan2(vx,-vy)*180/Math.PI+360)%360;
+    return {vx,vy,mph:kmh*0.621,brg};
+  }catch(e){ return null; }
+}
+const COMP=['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
 
 async function getInit(){
   try{
@@ -752,6 +822,7 @@ async function getInit(){
 async function build(){
   const keep = frames.length ? frames[idx] : null;
   layers.forEach(l=>map.removeLayer(l)); layers=[]; frames=[];
+  loading=true; runAnim(false); armTimeout();
   const now=new Date(); builtAt=now.getTime();
   const ini=await getInit(); initTime=ini.d;
 
@@ -759,15 +830,27 @@ async function build(){
     const name = a===0 ? 'nexrad-n0q-900913' : 'nexrad-n0q-900913-m'+pad(a)+'m';
     frames.push({t:new Date(now.getTime()-a*60000), kind:'obs', url:TILE+name+'/{z}/{x}/{y}.png', now:a===0});
   });
+  const loc = lastFix ? {lat:lastFix.latitude,lon:lastFix.longitude} : {lat:map.getCenter().lat,lon:map.getCenter().lng};
+  const mot = await getMotion(loc.lat,loc.lon);
+  const useNC = mot && !mot.none && mot.mph<120;
+  motionInfo = useNC ? `Nowcast: echoes moving ${Math.round(mot.mph)} mph toward ${COMP[Math.round(mot.brg/22.5)%16]}`
+             : (mot&&mot.none ? 'Nowcast: no echoes to track · HRRR model' : 'Nowcast unavailable · HRRR model');
   let t=Math.ceil(now.getTime()/(FC_STEP*60000))*FC_STEP*60000;
   if(t<=now.getTime()+60000) t+=FC_STEP*60000;
   for(; t<=now.getTime()+FC_SPAN*60000; t+=FC_STEP*60000){
+    const lead=(t-now.getTime())/60000;
+    if(useNC && lead<=NC_MAX){ frames.push({t:new Date(t), kind:'nc', lead:lead+3, vx:mot.vx, vy:mot.vy}); continue; }
     const F=Math.round((t-initTime.getTime())/60000);
     if(F<0) continue; if(F>1080) break;
     frames.push({t:new Date(t), kind:'fc', url:TILE+'hrrr::REFD-F'+pad(F,4)+'-'+stamp(initTime)+'/{z}/{x}/{y}.png'});
   }
   frames.forEach(f=>{
-    const l=L.tileLayer(f.url,{opacity:0,zIndex:400,maxNativeZoom:9,maxZoom:11,keepBuffer:1,updateWhenIdle:true,className:'radar',errorTileUrl:''});
+    const base={opacity:0,zIndex:400,maxNativeZoom:f.kind==='nc'?9:11,maxZoom:14,keepBuffer:1,updateWhenIdle:true,className:'radar '+(f.kind==='nc'?'nc':f.kind==='fc'?'fc':'')};
+    const l = f.kind==='nc' ? new NC(Object.assign(base,{vx:f.vx,vy:f.vy,lead:f.lead}))
+                            : L.tileLayer(f.url,Object.assign(base,{detectRetina:true,errorTileUrl:''}));
+    l._rdy=false;
+    l.on('loading',()=>{l._rdy=false; if(!loading) armTimeout(); refreshLoad();});
+    l.on('load',()=>{l._rdy=true; refreshLoad();});
     l.addTo(map); layers.push(l);
   });
   const nowIdx=frames.findIndex(f=>f.now);
@@ -787,7 +870,8 @@ function show(i){
   layers.forEach((l,k)=>l.setOpacity(k===i?OPACITY:0));
   idx=i; $('slider').value=i;
   const f=frames[i], mins=Math.round((f.t-Date.now())/60000);
-  const tag=$('tag'); tag.textContent=f.kind==='fc'?'FORECAST':'RADAR'; tag.className=f.kind==='fc'?'fc':'';
+  if(loading) return;
+  const tag=$('tag'); tag.textContent=f.kind==='obs'?'RADAR':f.kind==='nc'?'NOWCAST':'MODEL'; tag.className=f.kind==='obs'?'':'fc';
   let rel = Math.abs(mins)<3 ? 'now' : (mins>0 ? '+' : '−')+(Math.abs(mins)>=60 ? Math.floor(Math.abs(mins)/60)+'h'+(Math.abs(mins)%60?' '+pad(Math.abs(mins)%60)+'m':'') : Math.abs(mins)+'m');
   $('time').innerHTML=fmtT(f.t)+'<small>'+rel+'</small>';
 }
@@ -798,14 +882,24 @@ function tick(){
   show(nx);
   timer=setTimeout(tick, nx===frames.length-1?1600:550);
 }
-function setPlay(p){
-  playing=p; $('play').textContent=p?'❚❚':'▶';
-  clearTimeout(timer); if(p) timer=setTimeout(tick,550);
+function runAnim(on){ playing=on; $('play').textContent=userPlay?'❚❚':'▶'; clearTimeout(timer); if(on) timer=setTimeout(tick,550); }
+function setPlay(p){ userPlay=p; runAnim(p&&!loading); }
+function armTimeout(){ clearTimeout(loadTO); forced=false; loadTO=setTimeout(()=>{forced=true;refreshLoad();},30000); }
+function refreshLoad(){
+  const N=layers.length, n=layers.filter(l=>l._rdy).length;
+  if(N && n<N && !forced){
+    if(!loading){ loading=true; runAnim(false); }
+    $('tag').textContent='LOADING'; $('tag').className='';
+    $('time').innerHTML='Buffering<small>'+n+'/'+N+'</small>';
+  } else if(loading){
+    loading=false; clearTimeout(loadTO); show(idx); runAnim(userPlay);
+  }
 }
 $('play').addEventListener('click',()=>setPlay(!playing));
 $('slider').addEventListener('input',e=>{setPlay(false);show(+e.target.value);});
 
 // ---- location ----
+let firstFixRes; const firstFix=new Promise(r=>{firstFixRes=r;});
 let me=null, acc=null, centered=false, follow=true, best=null, lastFix=null;
 function updateStatus(guess){
   const parts=[];
@@ -814,23 +908,24 @@ function updateStatus(guess){
     parts.push(a>150?`<span class="warn">Location ±${a} m (approximate)</span>`:`<b>Location ±${a<1000?a+' m':(a/1000).toFixed(1)+' km'}</b>`);
   } else parts.push($('status').dataset.loc||'Locating…');
   if(initTime) parts.push('Model run '+fmtT(initTime)+(guess?' (est.)':''));
+  if(motionInfo) parts.push(motionInfo);
   parts.push('Updated '+fmtT(new Date(builtAt)));
   $('status').innerHTML=parts.join('<br>');
 }
 function onPos(p){
-  lastFix=p.coords;
+  lastFix=p.coords; if(p.coords.accuracy<=500) firstFixRes();
   const ll=[p.coords.latitude,p.coords.longitude];
   if(!me){
     me=L.marker(ll,{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[18,18]}),interactive:false,zIndexOffset:1000}).addTo(map);
     acc=L.circle(ll,{radius:p.coords.accuracy,color:'#3b82f6',weight:1,fillColor:'#3b82f6',fillOpacity:.12,interactive:false}).addTo(map);
   } else { me.setLatLng(ll); acc.setLatLng(ll); acc.setRadius(p.coords.accuracy); }
-  if(!centered && (p.coords.accuracy<=150 || !best)){ best=p.coords.accuracy; map.setView(ll,8); }
+  if(!centered && (p.coords.accuracy<=150 || !best)){ best=p.coords.accuracy; map.setView(ll,12); }
   if(p.coords.accuracy<=150) centered=true;
   else if(best===null||p.coords.accuracy<best){ best=p.coords.accuracy; }
   if(follow && centered) map.panTo(ll,{animate:true,duration:.4});
   $('locate').classList.add('on'); updateStatus();
 }
-function onErr(e){
+function onErr(e){ firstFixRes();
   $('status').dataset.loc = e.code===1
     ? '<span class="warn">Location blocked.</span> Settings › Privacy › Location Services › Safari Websites (or this app) → While Using, Precise On.'
     : '<span class="warn">Can’t get a location fix.</span> Retrying…';
@@ -843,7 +938,7 @@ function startGeo(){
 map.on('dragstart',()=>{follow=false;$('locate').classList.remove('on');});
 $('locate').addEventListener('click',()=>{
   follow=true; $('locate').classList.add('on');
-  if(lastFix) map.setView([lastFix.latitude,lastFix.longitude],Math.max(map.getZoom(),8));
+  if(lastFix) map.setView([lastFix.latitude,lastFix.longitude],Math.max(map.getZoom(),12));
   else startGeo();
 });
 
@@ -852,8 +947,8 @@ function maybeRefresh(){ if(Date.now()-builtAt>5*60000) build(); }
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) maybeRefresh(); });
 setInterval(maybeRefresh,60000);
 
-build().then(()=>{ setPlay(true); });
 startGeo();
+Promise.race([firstFix,new Promise(r=>setTimeout(r,4000))]).then(()=>build()).then(()=>{ setPlay(true); });
 })();
 </script>
 </body>
