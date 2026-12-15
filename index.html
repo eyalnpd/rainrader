@@ -697,15 +697,27 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px -a
 .leaflet-control-attribution{background:rgba(0,0,0,.45)!important;color:#9fb0c1!important;font-size:9px!important}
 .leaflet-control-attribution a{color:#9fb0c1!important}
 .leaflet-bottom{bottom:calc(env(safe-area-inset-bottom) + 112px)}
-.fc{filter:blur(4px)}
-.nc{filter:blur(5px)}
 .radar img{image-rendering:auto}
 .me{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 0 0 2px rgba(59,130,246,.35),0 2px 6px rgba(0,0,0,.5)}
+
+#scope{position:absolute;left:50%;top:42%;width:230px;height:230px;margin:-115px 0 0 -115px;border-radius:50%;z-index:900;pointer-events:none;opacity:0;transition:opacity .5s;background:radial-gradient(circle,rgba(8,14,22,.72) 0 69%,rgba(8,14,22,0) 70%);box-shadow:0 0 0 1px rgba(59,130,246,.55),0 0 40px rgba(59,130,246,.25)}
+#scope.on{opacity:1}
+#scope .rings{position:absolute;inset:0;border-radius:50%;background:repeating-radial-gradient(circle,transparent 0 37px,rgba(96,165,250,.35) 38px 39px)}
+#scope .cross{position:absolute;inset:0;background:linear-gradient(rgba(96,165,250,.3),rgba(96,165,250,.3)) center/1px 100% no-repeat,linear-gradient(rgba(96,165,250,.3),rgba(96,165,250,.3)) center/100% 1px no-repeat}
+#scope .sweep{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 0deg,rgba(34,197,94,0) 0deg,rgba(34,197,94,0) 250deg,rgba(34,197,94,.75) 360deg);animation:spin 1.7s linear infinite}
+#scope .blip{position:absolute;width:9px;height:9px;border-radius:50%;background:#facc15;box-shadow:0 0 10px #facc15;opacity:0;animation:blip 1.7s linear infinite}
+#scope .b1{left:68%;top:26%;animation-delay:.2s}#scope .b2{left:30%;top:62%;background:#22c55e;box-shadow:0 0 10px #22c55e;animation-delay:.9s}#scope .b3{left:60%;top:70%;background:#ef4444;box-shadow:0 0 10px #ef4444;animation-delay:1.3s}
+#scopeTxt{position:absolute;left:50%;top:100%;transform:translateX(-50%);margin-top:14px;white-space:nowrap;font-size:14px;font-weight:600;padding:6px 12px;border-radius:12px;background:var(--panel);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+#scopeBar{position:absolute;left:10%;right:10%;top:100%;height:4px;margin-top:52px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden}
+#scopeBar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#3b82f6,#22c55e);transition:width .3s}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes blip{0%{opacity:0;transform:scale(.4)}12%{opacity:1;transform:scale(1)}70%{opacity:.5}100%{opacity:0;transform:scale(1.6)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <div id="map"></div>
+<div id="scope"><div class="rings"></div><div class="cross"></div><div class="sweep"></div><div class="blip b1"></div><div class="blip b2"></div><div class="blip b3"></div><div id="scopeTxt">Loading radar…</div><div id="scopeBar"><i></i></div></div>
 <div id="status" class="chip">Locating…</div>
 <button id="locate" class="chip" aria-label="Center on my location">
 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg>
@@ -725,12 +737,14 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px -a
 'use strict';
 const TILE='https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/';
 const INIT_JSON='https://mesonet.agron.iastate.edu/data/gis/images/4326/hrrr/refd_1080.json';
-const OBS_AGES=[30,20,10,0];          // minutes ago, observed
+const OBS_AGES=[30,15,0];
+const TILE_S='https://mesonet{s}.agron.iastate.edu/cache/tile.py/1.0.0/';          // minutes ago, observed
 const FC_STEP=15, FC_SPAN=240;         // forecast every 15 min, up to 4 h
 const OPACITY=.78, NC_MAX=90, MOT_DT=27;
 
-const map=L.map('map',{zoomControl:false,attributionControl:false,zoomSnap:.5,minZoom:4,maxZoom:14}).setView([39.5,-98.5],4);
+const map=L.map('map',{zoomControl:false,attributionControl:false,zoomSnap:.5,minZoom:7,maxZoom:14}).setView([35.82,-78.83],11);
 L.control.attribution({prefix:false}).addAttribution('Esri · NOAA MRMS/HRRR via IEM').addTo(map);
+map.createPane('radar'); { const pn=map.getPane('radar'); pn.style.zIndex=400; pn.style.pointerEvents='none'; pn.style.filter='blur(2.5px)'; }
 const ESRI='https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
 L.tileLayer(ESRI+'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:16,maxZoom:19}).addTo(map);
 map.createPane('labels').style.zIndex=650; map.getPane('labels').style.pointerEvents='none';
@@ -741,7 +755,7 @@ const pad=(n,l=2)=>String(n).padStart(l,'0');
 const fmtT=d=>d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const stamp=d=>d.getUTCFullYear()+pad(d.getUTCMonth()+1)+pad(d.getUTCDate())+pad(d.getUTCHours())+pad(d.getUTCMinutes());
 
-const VER='v3'; let motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
+const VER='v7'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
 let frames=[], layers=[], idx=0, playing=false, timer=null, initTime=null, builtAt=0, userTouched=false;
 
 
@@ -763,7 +777,7 @@ const NC=L.GridLayer.extend({
     for(let i=iC-1;i<=iC+1;i++) for(let j=jC-1;j<=jC+1;j++){
       const ox=i*256+sx, oy=j*256+sy;
       if(ox>=256||ox+256<=0||oy>=256||oy+256<=0) continue;
-      jobs.push(loadImg(tileUrl(NOW_NAME,c.z,c.x+i,c.y+j)).then(im=>{ if(im) ctx.drawImage(im,ox,oy); }));
+      jobs.push(loadImg(tileUrl(o.src||NOW_NAME,c.z,c.x+i,c.y+j)).then(im=>{ if(im) ctx.drawImage(im,ox,oy); }));
     }
     Promise.all(jobs).then(()=>done(null,cv));
     return cv;
@@ -791,11 +805,11 @@ async function getMotion0(lat,lon){
       await Promise.all(loads);
       if(ok<5) return null;
       const d=cx2.getImageData(0,0,W,W).data, M=new Uint8Array(W*W);
-      for(let p=0;p<W*W;p++) M[p]=d[p*4+3]>20?1:0;
+      for(let p=0;p<W*W;p++){ const i=p*4, r=d[i], g=d[i+1], b=d[i+2]; M[p]=(d[i+3]>20 && ((g>r+25&&g>b+25)||r>190))?1:0; }
       masks.push(M);
     }
     const [A,B]=masks;
-    let cnt=0; for(let p=0;p<A.length;p++) cnt+=A[p]; if(cnt<600) return {none:true};
+    let cnt=0; for(let p=0;p<A.length;p++) cnt+=A[p]; if(cnt<400) return {none:true};
     const a4=down(A,W,4), b4=down(B,W,4), w4=W/4;
     let best=Infinity,bx=0,by=0,s0=ssd(a4,b4,w4,w4,0,0);
     for(let sy=-20;sy<=20;sy++) for(let sx=-20;sx<=20;sx++){ const s=ssd(a4,b4,w4,w4,sx,sy); if(s<best){best=s;bx=sx;by=sy;} }
@@ -810,6 +824,28 @@ async function getMotion0(lat,lon){
 }
 const COMP=['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
 
+const siteCache={};
+async function getSite(lat,lon){
+  const key=lat.toFixed(1)+','+lon.toFixed(1);
+  if(key in siteCache) return siteCache[key];
+  let id=null;
+  try{
+    const ac=new AbortController(); setTimeout(()=>ac.abort(),5000);
+    const r=await fetch('https://mesonet.agron.iastate.edu/json/radar.py?operation=available&lat='+lat+'&lon='+lon,{signal:ac.signal});
+    const j=await r.json();
+    const arr=Array.isArray(j.radars)?j.radars:(Object.values(j).find(Array.isArray)||[]);
+    let best=1e9;
+    for(const s of arr){
+      if(String(s.type).toUpperCase()!=='NEXRAD') continue;
+      const la=+(s.lat??s.latitude), lo=+(s.lon??s.lng??s.longitude);
+      if(isNaN(la)||isNaN(lo)||!/^[A-Z]{3}$/.test(String(s.id))) continue;
+      const d=Math.hypot((la-lat),(lo-lon)*Math.cos(lat*Math.PI/180));
+      if(d<best){best=d;id=s.id;}
+    }
+    if(best*111>200) id=null;   // beyond ~200 km: fall back to the national mosaic
+  }catch(e){ id=null; }
+  siteCache[key]=id; return id;
+}
 async function getInit(){
   try{
     const ac=new AbortController(); setTimeout(()=>ac.abort(),5000);
@@ -826,16 +862,19 @@ async function getInit(){
 async function build(){
   const keep = frames.length ? frames[idx] : null;
   layers.forEach(l=>map.removeLayer(l)); layers=[]; frames=[];
-  loading=true; runAnim(false); armTimeout();
+  loading=true; runAnim(false); armTimeout(); $('scope').classList.add('on'); $('scopeTxt').textContent='Loading radar…'; $('scopeBar').firstChild.style.width='0%';
   const now=new Date(); builtAt=now.getTime();
-  const ini=await getInit(); initTime=ini.d;
-
-  OBS_AGES.forEach(a=>{
-    const name = a===0 ? 'nexrad-n0q-900913' : 'nexrad-n0q-900913-m'+pad(a)+'m';
-    frames.push({t:new Date(now.getTime()-a*60000), kind:'obs', url:TILE+name+'/{z}/{x}/{y}.png', now:a===0});
-  });
   const loc = lastFix ? {lat:lastFix.latitude,lon:lastFix.longitude} : {lat:map.getCenter().lat,lon:map.getCenter().lng};
-  buildStarted=true;
+  const [ini,site]=await Promise.all([getInit(),getSite(loc.lat,loc.lon)]); initTime=ini.d;
+  const srcName = site ? 'ridge::'+site+'-N0B-0' : NOW_NAME;
+  radarInfo = site ? 'Radar: '+site+' tower (250 m)' : 'Radar: national mosaic (1 km)';
+  if(site){
+    frames.push({t:new Date(now.getTime()), kind:'obs', url:TILE_S+srcName+'/{z}/{x}/{y}.png', now:true});
+  } else OBS_AGES.forEach(a=>{
+    const name = a===0 ? 'nexrad-n0q-900913' : 'nexrad-n0q-900913-m'+pad(a)+'m';
+    frames.push({t:new Date(now.getTime()-a*60000), kind:'obs', url:TILE_S+name+'/{z}/{x}/{y}.png', now:a===0});
+  });
+  buildStarted=true; imgCache.clear();
   if(Date.now()-motionCache.t>10*60000){
     motionCache.t=Date.now(); motionCache.done=false;
     getMotion(loc.lat,loc.lon).then(m=>{ motionCache.m=m; motionCache.done=true; if(m&&!m.none) build(); else updateStatus(); });
@@ -848,15 +887,16 @@ async function build(){
   if(t<=now.getTime()+60000) t+=FC_STEP*60000;
   for(; t<=now.getTime()+FC_SPAN*60000; t+=FC_STEP*60000){
     const lead=(t-now.getTime())/60000;
-    if(useNC && lead<=NC_MAX){ frames.push({t:new Date(t), kind:'nc', lead:lead+3, vx:mot.vx, vy:mot.vy}); continue; }
+    if(!(useNC && lead<=NC_MAX) && Math.round(t/900000)%2!==0) continue;
+    if(useNC && lead<=NC_MAX){ frames.push({t:new Date(t), kind:'nc', lead:lead+3, vx:mot.vx, vy:mot.vy, src:srcName}); continue; }
     const F=Math.round((t-initTime.getTime())/60000);
     if(F<0) continue; if(F>1080) break;
-    frames.push({t:new Date(t), kind:'fc', url:TILE+'hrrr::REFD-F'+pad(F,4)+'-'+stamp(initTime)+'/{z}/{x}/{y}.png'});
+    frames.push({t:new Date(t), kind:'fc', url:TILE_S+'hrrr::REFD-F'+pad(F,4)+'-'+stamp(initTime)+'/{z}/{x}/{y}.png'});
   }
   frames.forEach(f=>{
-    const base={opacity:0,zIndex:400,maxNativeZoom:f.kind==='nc'?9:11,maxZoom:14,keepBuffer:1,updateWhenIdle:true,className:'radar '+(f.kind==='nc'?'nc':f.kind==='fc'?'fc':'')};
-    const l = f.kind==='nc' ? new NC(Object.assign(base,{vx:f.vx,vy:f.vy,lead:f.lead}))
-                            : L.tileLayer(f.url,Object.assign(base,{detectRetina:true,errorTileUrl:''}));
+    const base={pane:'radar',updateWhenZooming:false,opacity:0,zIndex:400,maxNativeZoom:f.kind==='nc'?9:11,maxZoom:14,keepBuffer:0,updateWhenIdle:true,className:'radar '+(f.kind==='nc'?'ncl':f.kind==='fc'?'fcl':'')};
+    const l = f.kind==='nc' ? new NC(Object.assign(base,{vx:f.vx,vy:f.vy,lead:f.lead,src:f.src}))
+                            : L.tileLayer(f.url,Object.assign(base,{detectRetina:f.kind==='obs',subdomains:'123',errorTileUrl:''}));
     l._rdy=false;
     l.on('loading',()=>{l._rdy=false; if(!loading) armTimeout(); refreshLoad();});
     l.on('load',()=>{l._rdy=true; refreshLoad();});
@@ -893,15 +933,16 @@ function tick(){
 }
 function runAnim(on){ playing=on; $('play').textContent=userPlay?'❚❚':'▶'; clearTimeout(timer); if(on) timer=setTimeout(tick,550); }
 function setPlay(p){ userPlay=p; runAnim(p&&!loading); }
-function armTimeout(){ clearTimeout(loadTO); forced=false; loadTO=setTimeout(()=>{forced=true;refreshLoad();},30000); }
+function armTimeout(){ clearTimeout(loadTO); forced=false; loadTO=setTimeout(()=>{forced=true;refreshLoad();},15000); }
 function refreshLoad(){
   const N=layers.length, n=layers.filter(l=>l._rdy).length;
   if(N && n<N && !forced){
     if(!loading){ loading=true; runAnim(false); }
     $('tag').textContent='LOADING'; $('tag').className='';
     $('time').innerHTML='Buffering<small>'+n+'/'+N+'</small>';
+    $('scope').classList.add('on'); $('scopeTxt').textContent='Loading radar '+n+'/'+N; $('scopeBar').firstChild.style.width=Math.round(n/N*100)+'%';
   } else if(loading){
-    loading=false; clearTimeout(loadTO); show(idx); runAnim(userPlay);
+    loading=false; clearTimeout(loadTO); $('scope').classList.remove('on'); show(idx); runAnim(userPlay);
   }
 }
 $('play').addEventListener('click',()=>setPlay(!playing));
@@ -917,6 +958,7 @@ function updateStatus(guess){
     parts.push(a>150?`<span class="warn">Location ±${a} m (approximate)</span>`:`<b>Location ±${a<1000?a+' m':(a/1000).toFixed(1)+' km'}</b>`);
   } else parts.push($('status').dataset.loc||'Locating…');
   if(initTime) parts.push('Model run '+fmtT(initTime)+(guess?' (est.)':''));
+  if(radarInfo) parts.push(radarInfo);
   if(motionInfo) parts.push(motionInfo);
   parts.push('Updated '+fmtT(new Date(builtAt))+' · '+VER);
   $('status').innerHTML=parts.join('<br>');
@@ -949,7 +991,7 @@ map.on('dragstart',()=>{follow=false;$('locate').classList.remove('on');});
 $('locate').addEventListener('click',()=>{
   follow=true; $('locate').classList.add('on');
   if(lastFix) map.setView([lastFix.latitude,lastFix.longitude],Math.max(map.getZoom(),12));
-  else startGeo();
+  else if(navigator.geolocation){ $('status').dataset.loc='Requesting location…'; updateStatus(); navigator.geolocation.getCurrentPosition(onPos,onErr,{enableHighAccuracy:true,timeout:20000,maximumAge:0}); }
 });
 
 // refresh when stale or when returning to the app
@@ -958,6 +1000,7 @@ document.addEventListener('visibilitychange',()=>{ if(!document.hidden) maybeRef
 setInterval(maybeRefresh,60000);
 
 startGeo();
+setTimeout(()=>{ if(!lastFix){ $('status').dataset.loc='<span class="warn">No GPS fix yet.</span> Showing 27560. Tap ⌖. If no prompt: Settings › Privacy &amp; Security › Location Services › Safari Websites → While Using, Precise on.'; updateStatus(); } },8000);
 $('status').dataset.loc='Locating… (allow location if asked)';
 window.addEventListener('error',e=>{ $('status').innerHTML='<span class="warn">Error: '+(e.message||'unknown')+'</span>'; });
 window.addEventListener('unhandledrejection',e=>{ $('status').innerHTML='<span class="warn">Error: '+((e.reason&&e.reason.message)||e.reason)+'</span>'; });
