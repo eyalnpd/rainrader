@@ -746,15 +746,17 @@ const INIT_JSON='https://mesonet.agron.iastate.edu/data/gis/images/4326/hrrr/ref
 const OBS_AGES=[30,15,0];
 const TILE_S='https://mesonet{s}.agron.iastate.edu/cache/tile.py/1.0.0/';          // minutes ago, observed
 const FC_STEP=15, FC_SPAN=240;         // forecast every 15 min, up to 4 h
-const OPACITY=.78, NC_MAX=90, MOT_DT=27;
+const OPACITY=.88, NC_MAX=90, MOT_DT=27;
 
 const map=L.map('map',{zoomControl:false,attributionControl:false,zoomSnap:.5,minZoom:7,maxZoom:13,zoomAnimation:false,fadeAnimation:false,markerZoomAnimation:false}).setView([35.82,-78.83],11);
 L.control.attribution({prefix:false}).addAttribution('Esri · NOAA MRMS/HRRR via IEM').addTo(map);
 map.createPane('radar'); { const pn=map.getPane('radar'); pn.style.zIndex=400; pn.style.pointerEvents='none'; }
 const ESRI='https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
-L.tileLayer(ESRI+'World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:16,maxZoom:19}).addTo(map);
+let LIGHT=true; try{ LIGHT=localStorage.getItem('base')!=='dark'; }catch(e){}
+const baseL=L.tileLayer(ESRI+'World_'+(LIGHT?'Light':'Dark')+'_Gray_Base/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:16,maxZoom:19}).addTo(map);
 map.createPane('labels').style.zIndex=650; map.getPane('labels').style.pointerEvents='none';
-L.tileLayer(ESRI+'World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',{pane:'labels',maxNativeZoom:16,maxZoom:19}).addTo(map);
+const refL=L.tileLayer(ESRI+'World_'+(LIGHT?'Light':'Dark')+'_Gray_Reference/MapServer/tile/{z}/{y}/{x}',{pane:'labels',maxNativeZoom:16,maxZoom:19}).addTo(map);
+function setBase(l){ LIGHT=l; try{localStorage.setItem('base',l?'light':'dark');}catch(e){} baseL.setUrl(ESRI+'World_'+(l?'Light':'Dark')+'_Gray_Base/MapServer/tile/{z}/{y}/{x}'); refL.setUrl(ESRI+'World_'+(l?'Light':'Dark')+'_Gray_Reference/MapServer/tile/{z}/{y}/{x}'); }
 
 map.on('zoomstart',()=>{ imgCache.clear(); });
 const $=id=>document.getElementById(id);
@@ -762,7 +764,7 @@ const pad=(n,l=2)=>String(n).padStart(l,'0');
 const fmtT=d=>d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const stamp=d=>d.getUTCFullYear()+pad(d.getUTCMonth()+1)+pad(d.getUTCDate())+pad(d.getUTCHours())+pad(d.getUTCMinutes());
 
-const VER='v14'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
+const VER='v16'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
 let frames=[], layers=[], idx=0, playing=false, timer=null, initTime=null, builtAt=0, userTouched=false;
 
 
@@ -775,51 +777,61 @@ function loadImg(url,cors){
 }
 const NOW_NAME='nexrad-n0q-900913';
 const tileUrl=(name,z,x,y)=>TILE+name+'/'+z+'/'+x+'/'+y+'.png';
-const NC=L.GridLayer.extend({
-  createTile(c,done){
-    const cv=document.createElement('canvas'); cv.width=cv.height=256;
-    const ctx=cv.getContext('2d'), o=this.options, k=Math.pow(2,c.z-7);
-    const sx=o.vx*o.lead*k, sy=o.vy*o.lead*k, jobs=[];
-    const iC=Math.round(-sx/256), jC=Math.round(-sy/256);
-    for(let i=iC-1;i<=iC+1;i++) for(let j=jC-1;j<=jC+1;j++){
-      const ox=i*256+sx, oy=j*256+sy;
-      if(ox>=256||ox+256<=0||oy>=256||oy+256<=0) continue;
-      const u=tileUrl(o.src||NOW_NAME,c.z,c.x+i,c.y+j);
-      jobs.push(loadImg(u,true).then(im=>im||loadImg(u,false)).then(im=>{ if(im) ctx.drawImage(im,ox,oy); }));
-    }
-    Promise.all(jobs).then(()=>{
-      if(o.clean){ try{
-        const id=ctx.getImageData(0,0,256,256), d=id.data;
-        for(let p=0;p<d.length;p+=4){
-          const a=d[p+3]; if(!a) continue;
-          const r=d[p],g=d[p+1],b=d[p+2];
-          // weak "tan/khaki" returns = ground clutter, insects, clear-air noise
-          if(r>150&&g>140&&b>90&&b<195&&Math.abs(r-g)<45) d[p+3]=0;
-        }
-        ctx.putImageData(id,0,0);
-      }catch(e){} }
-      done(null,cv);
-    });
-    return cv;
-  }
-});
 const SM=L.GridLayer.extend({
   createTile(c,done){
     const cv=document.createElement('canvas'); cv.width=cv.height=256;
-    const ctx=cv.getContext('2d'), o=this.options, S=o.srcZoom, d=c.z-S;
-    const url=(z,x,y)=>TILE_S.replace('{s}',String(1+((x+y)%3)))+o.name+'/'+z+'/'+x+'/'+y+'.png';
-    if(d<=0){ loadImg(url(c.z,c.x,c.y),false).then(im=>{ if(im) ctx.drawImage(im,0,0); done(null,cv); }); return cv; }
-    const n=Math.pow(2,d), sz=256/n, ax0=c.x*sz-1, ay0=c.y*sz-1, sw=sz+2;
-    const tx0=Math.floor(ax0/256), tx1=Math.floor((ax0+sw-1)/256), ty0=Math.floor(ay0/256), ty1=Math.floor((ay0+sw-1)/256);
-    const reg=document.createElement('canvas'); reg.width=reg.height=sw; const rx=reg.getContext('2d'); const jobs=[];
+    const ctx=cv.getContext('2d'), o=this.options, S=Math.min(o.srcZoom,c.z), n=Math.pow(2,c.z-S), sz=256/n;
+    const name=o.name||o.src||NOW_NAME;
+    const url=(x,y)=>TILE_S.replace('{s}',String(1+((x+y)%3)))+name+'/'+S+'/'+x+'/'+y+'.png';
+    const k=Math.pow(2,S-7), sxs=(o.vx||0)*(o.lead||0)*k, sys=(o.vy||0)*(o.lead||0)*k;
+    const A0=c.x*sz-sxs, B0=c.y*sz-sys, X0=Math.floor(A0)-1, Y0=Math.floor(B0)-1, W=Math.ceil(sz)+3;
+    const tx0=Math.floor(X0/256), tx1=Math.floor((X0+W-1)/256), ty0=Math.floor(Y0/256), ty1=Math.floor((Y0+W-1)/256);
+    const reg=document.createElement('canvas'); reg.width=reg.height=W; const rx=reg.getContext('2d'); const jobs=[];
     for(let tx=tx0;tx<=tx1;tx++) for(let ty=ty0;ty<=ty1;ty++){
-      jobs.push(loadImg(url(S,tx,ty),false).then(im=>{ if(im) rx.drawImage(im,tx*256-ax0,ty*256-ay0); }));
+      const u=url(tx,ty);
+      jobs.push(loadImg(u,true).then(im=>im||loadImg(u,false)).then(im=>{ if(im) rx.drawImage(im,tx*256-X0,ty*256-Y0); }));
     }
     Promise.all(jobs).then(()=>{
-      ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
-      let srcC=reg, w=sw;
-      if(o.soft){ const tc=document.createElement('canvas'); tc.width=tc.height=Math.max(4,Math.round(sw/2)); const tx=tc.getContext('2d'); tx.imageSmoothingEnabled=true; tx.imageSmoothingQuality='high'; tx.drawImage(reg,0,0,sw,sw,0,0,tc.width,tc.height); srcC=tc; w=tc.width; }
-      ctx.drawImage(srcC,0,0,w,w,-n,-n,256+2*n,256+2*n);
+      // 1) clean the source pixels (clutter colors, isolated speckle) before enlarging
+      try{
+        const id=rx.getImageData(0,0,W,W), d=id.data, al=new Uint8Array(W*W);
+        for(let i=0;i<W*W;i++) al[i]=d[i*4+3]?1:0;
+        for(let y=0;y<W;y++) for(let x=0;x<W;x++){
+          const i=y*W+x, p=i*4; if(!al[i]) continue;
+          if(o.clean){ const r=d[p],g=d[p+1],b=d[p+2]; if(r>150&&g>140&&b>90&&b<195&&Math.abs(r-g)<45){ d[p+3]=0; continue; } }
+          if(o.despeckle){ let nb=0; for(let yy=-1;yy<=1;yy++) for(let xx=-1;xx<=1;xx++){ if((xx||yy)&&x+xx>=0&&y+yy>=0&&x+xx<W&&y+yy<W) nb+=al[(y+yy)*W+x+xx]; } if(nb<3) d[p+3]=0; }
+        }
+        rx.putImageData(id,0,0);
+      }catch(e){}
+      // 2) smooth enlarge: blur source a little, bilinear in premultiplied colour, then sharpen the edge
+      let ok=false;
+      try{
+        const id=rx.getImageData(0,0,W,W).data, N=W*W;
+        let P=new Float32Array(N*4);
+        for(let i=0;i<N;i++){ const a=id[i*4+3]/255; P[i*4]=id[i*4]*a; P[i*4+1]=id[i*4+1]*a; P[i*4+2]=id[i*4+2]*a; P[i*4+3]=a; }
+        const Q=new Float32Array(N*4);
+        for(let pass=0;pass<(o.blur||1);pass++){
+          for(let y=0;y<W;y++) for(let x=0;x<W;x++){ const i=(y*W+x)*4, l=(y*W+Math.max(0,x-1))*4, r=(y*W+Math.min(W-1,x+1))*4; for(let c2=0;c2<4;c2++) Q[i+c2]=(P[l+c2]+2*P[i+c2]+P[r+c2])/4; }
+          for(let y=0;y<W;y++) for(let x=0;x<W;x++){ const i=(y*W+x)*4, u=(Math.max(0,y-1)*W+x)*4, d=(Math.min(W-1,y+1)*W+x)*4; for(let c2=0;c2<4;c2++) P[i+c2]=(Q[u+c2]+2*Q[i+c2]+Q[d+c2])/4; }
+        }
+        const out=ctx.createImageData(256,256), od=out.data;
+        for(let v=0;v<256;v++){
+          let fy=(v+.5)/n+(B0-Y0)-.5; fy=fy<0?0:fy>W-1.001?W-1.001:fy; const y0=Math.floor(fy), ty=fy-y0;
+          for(let u=0;u<256;u++){
+            let fx=(u+.5)/n+(A0-X0)-.5; fx=fx<0?0:fx>W-1.001?W-1.001:fx; const x0=Math.floor(fx), tx=fx-x0;
+            const i00=(y0*W+x0)*4, i10=i00+4, i01=i00+W*4, i11=i01+4;
+            const w00=(1-tx)*(1-ty), w10=tx*(1-ty), w01=(1-tx)*ty, w11=tx*ty;
+            const al=P[i00+3]*w00+P[i10+3]*w10+P[i01+3]*w01+P[i11+3]*w11; if(al<.02) continue;
+            const p=(v*256+u)*4;
+            od[p]=(P[i00]*w00+P[i10]*w10+P[i01]*w01+P[i11]*w11)/al;
+            od[p+1]=(P[i00+1]*w00+P[i10+1]*w10+P[i01+1]*w01+P[i11+1]*w11)/al;
+            od[p+2]=(P[i00+2]*w00+P[i10+2]*w10+P[i01+2]*w01+P[i11+2]*w11)/al;
+            let s=(al-.3)/.4; s=s<0?0:s>1?1:s; od[p+3]=255*s*s*(3-2*s);
+          }
+        }
+        ctx.putImageData(out,0,0); ok=true;
+      }catch(e){}
+      if(!ok){ ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high'; ctx.drawImage(reg,0,0,W,W,(X0-A0)*n,(Y0-B0)*n,W*n,W*n); }
       done(null,cv);
     });
     return cv;
@@ -937,8 +949,8 @@ async function build(){
   }
   frames.forEach(f=>{
     const base={pane:'radar',updateWhenZooming:false,opacity:0,zIndex:400,maxNativeZoom:(f.kind==='nc'||f.tower)?9:11,maxZoom:14,keepBuffer:0,updateWhenIdle:true,className:'radar '+(f.kind==='nc'?'ncl':f.kind==='fc'?'fcl':'')};
-    const l = (f.kind==='nc'||f.tower) ? new NC(Object.assign(base,{vx:f.vx,vy:f.vy,lead:f.lead,src:f.src,clean:true}))
-                            : new SM(Object.assign(base,{name:f.name,srcZoom:f.kind==='fc'?6:7,soft:f.kind==='fc',maxNativeZoom:9}));
+    const tw=!!f.tower, nc=f.kind==='nc', fc=f.kind==='fc';
+    const l = new SM(Object.assign(base,{name:fc||f.kind==='obs'&&!tw?f.name:f.src,srcZoom:tw?9:fc?6:7,vx:f.vx,vy:f.vy,lead:f.lead,clean:!fc,despeckle:!fc}));
     l._rdy=false;
     l.on('loading',()=>{l._rdy=false; if(!loading) armTimeout(); refreshLoad();});
     l.on('load',()=>{l._rdy=true; refreshLoad();});
@@ -1041,7 +1053,7 @@ function maybeRefresh(){ if(Date.now()-builtAt>5*60000) build(); }
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) maybeRefresh(); });
 setInterval(maybeRefresh,60000);
 
-$('ver').textContent=VER;
+$('ver').textContent=VER; $('ver').style.pointerEvents='auto'; $('ver').addEventListener('click',()=>setBase(!LIGHT));
 async function checkUpdate(){
   try{
     const r=await fetch(location.pathname+'?nc='+Date.now(),{cache:'no-store'});
