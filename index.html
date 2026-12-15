@@ -704,6 +704,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px -a
 .radar img{image-rendering:auto}
 .me{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 0 0 2px rgba(59,130,246,.35),0 2px 6px rgba(0,0,0,.5)}
 
+img.leaflet-tile,canvas.leaflet-tile,.leaflet-tile{image-rendering:auto!important}
 #scope{position:absolute;left:50%;top:42%;width:230px;height:230px;margin:-115px 0 0 -115px;border-radius:50%;z-index:900;pointer-events:none;opacity:0;transition:opacity .5s;background:radial-gradient(circle,rgba(8,14,22,.72) 0 69%,rgba(8,14,22,0) 70%);box-shadow:0 0 0 1px rgba(59,130,246,.55),0 0 40px rgba(59,130,246,.25)}
 #scope.on{opacity:1}
 #scope .rings{position:absolute;inset:0;border-radius:50%;background:repeating-radial-gradient(circle,transparent 0 37px,rgba(96,165,250,.35) 38px 39px)}
@@ -761,7 +762,7 @@ const pad=(n,l=2)=>String(n).padStart(l,'0');
 const fmtT=d=>d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const stamp=d=>d.getUTCFullYear()+pad(d.getUTCMonth()+1)+pad(d.getUTCDate())+pad(d.getUTCHours())+pad(d.getUTCMinutes());
 
-const VER='v11'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
+const VER='v12'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
 let frames=[], layers=[], idx=0, playing=false, timer=null, initTime=null, builtAt=0, userTouched=false;
 
 
@@ -783,9 +784,22 @@ const NC=L.GridLayer.extend({
     for(let i=iC-1;i<=iC+1;i++) for(let j=jC-1;j<=jC+1;j++){
       const ox=i*256+sx, oy=j*256+sy;
       if(ox>=256||ox+256<=0||oy>=256||oy+256<=0) continue;
-      jobs.push(loadImg(tileUrl(o.src||NOW_NAME,c.z,c.x+i,c.y+j)).then(im=>{ if(im) ctx.drawImage(im,ox,oy); }));
+      const u=tileUrl(o.src||NOW_NAME,c.z,c.x+i,c.y+j);
+      jobs.push(loadImg(u,true).then(im=>im||loadImg(u,false)).then(im=>{ if(im) ctx.drawImage(im,ox,oy); }));
     }
-    Promise.all(jobs).then(()=>done(null,cv));
+    Promise.all(jobs).then(()=>{
+      if(o.clean){ try{
+        const id=ctx.getImageData(0,0,256,256), d=id.data;
+        for(let p=0;p<d.length;p+=4){
+          const a=d[p+3]; if(!a) continue;
+          const r=d[p],g=d[p+1],b=d[p+2];
+          // weak "tan/khaki" returns = ground clutter, insects, clear-air noise
+          if(r>150&&g>140&&b>90&&b<195&&Math.abs(r-g)<45) d[p+3]=0;
+        }
+        ctx.putImageData(id,0,0);
+      }catch(e){} }
+      done(null,cv);
+    });
     return cv;
   }
 });
@@ -875,7 +889,7 @@ async function build(){
   const srcName = site ? 'ridge::'+site+'-N0B-0' : NOW_NAME;
   radarInfo = site ? 'Radar: '+site+' tower (250 m)' : 'Radar: national mosaic (1 km)';
   if(site){
-    frames.push({t:new Date(now.getTime()), kind:'obs', url:TILE_S+srcName+'/{z}/{x}/{y}.png', now:true});
+    frames.push({t:new Date(now.getTime()), kind:'obs', tower:true, lead:0, vx:0, vy:0, src:srcName, now:true});
   } else OBS_AGES.forEach(a=>{
     const name = a===0 ? 'nexrad-n0q-900913' : 'nexrad-n0q-900913-m'+pad(a)+'m';
     frames.push({t:new Date(now.getTime()-a*60000), kind:'obs', url:TILE_S+name+'/{z}/{x}/{y}.png', now:a===0});
@@ -900,8 +914,8 @@ async function build(){
     frames.push({t:new Date(t), kind:'fc', url:TILE_S+'hrrr::REFD-F'+pad(F,4)+'-'+stamp(initTime)+'/{z}/{x}/{y}.png'});
   }
   frames.forEach(f=>{
-    const base={pane:'radar',updateWhenZooming:false,opacity:0,zIndex:400,maxNativeZoom:f.kind==='nc'?9:11,maxZoom:14,keepBuffer:0,updateWhenIdle:true,className:'radar '+(f.kind==='nc'?'ncl':f.kind==='fc'?'fcl':'')};
-    const l = f.kind==='nc' ? new NC(Object.assign(base,{vx:f.vx,vy:f.vy,lead:f.lead,src:f.src}))
+    const base={pane:'radar',updateWhenZooming:false,opacity:0,zIndex:400,maxNativeZoom:(f.kind==='nc'||f.tower)?9:11,maxZoom:14,keepBuffer:0,updateWhenIdle:true,className:'radar '+(f.kind==='nc'?'ncl':f.kind==='fc'?'fcl':'')};
+    const l = (f.kind==='nc'||f.tower) ? new NC(Object.assign(base,{vx:f.vx,vy:f.vy,lead:f.lead,src:f.src,clean:true}))
                             : L.tileLayer(f.url,Object.assign(base,{detectRetina:f.kind==='obs',subdomains:'123',errorTileUrl:''}));
     l._rdy=false;
     l.on('loading',()=>{l._rdy=false; if(!loading) armTimeout(); refreshLoad();});
