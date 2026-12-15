@@ -748,7 +748,7 @@ const TILE_S='https://mesonet{s}.agron.iastate.edu/cache/tile.py/1.0.0/';       
 const FC_STEP=15, FC_SPAN=240;         // forecast every 15 min, up to 4 h
 const OPACITY=.88, NC_MAX=90, MOT_DT=27;
 
-const map=L.map('map',{zoomControl:false,attributionControl:false,zoomSnap:.5,minZoom:7,maxZoom:13,zoomAnimation:false,fadeAnimation:false,markerZoomAnimation:false}).setView([35.82,-78.83],11);
+const map=L.map('map',{zoomControl:false,attributionControl:false,zoomSnap:.5,minZoom:7,maxZoom:12,zoomAnimation:false,fadeAnimation:false,markerZoomAnimation:false}).setView([35.82,-78.83],11);
 L.control.attribution({prefix:false}).addAttribution('Esri · NOAA MRMS/HRRR via IEM').addTo(map);
 map.createPane('radar'); { const pn=map.getPane('radar'); pn.style.zIndex=400; pn.style.pointerEvents='none'; }
 const ESRI='https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
@@ -764,7 +764,7 @@ const pad=(n,l=2)=>String(n).padStart(l,'0');
 const fmtT=d=>d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const stamp=d=>d.getUTCFullYear()+pad(d.getUTCMonth()+1)+pad(d.getUTCDate())+pad(d.getUTCHours())+pad(d.getUTCMinutes());
 
-const VER='v16'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
+const VER='v17'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
 let frames=[], layers=[], idx=0, playing=false, timer=null, initTime=null, builtAt=0, userTouched=false;
 
 
@@ -809,25 +809,20 @@ const SM=L.GridLayer.extend({
         const id=rx.getImageData(0,0,W,W).data, N=W*W;
         let P=new Float32Array(N*4);
         for(let i=0;i<N;i++){ const a=id[i*4+3]/255; P[i*4]=id[i*4]*a; P[i*4+1]=id[i*4+1]*a; P[i*4+2]=id[i*4+2]*a; P[i*4+3]=a; }
-        const Q=new Float32Array(N*4);
-        for(let pass=0;pass<(o.blur||1);pass++){
-          for(let y=0;y<W;y++) for(let x=0;x<W;x++){ const i=(y*W+x)*4, l=(y*W+Math.max(0,x-1))*4, r=(y*W+Math.min(W-1,x+1))*4; for(let c2=0;c2<4;c2++) Q[i+c2]=(P[l+c2]+2*P[i+c2]+P[r+c2])/4; }
-          for(let y=0;y<W;y++) for(let x=0;x<W;x++){ const i=(y*W+x)*4, u=(Math.max(0,y-1)*W+x)*4, d=(Math.min(W-1,y+1)*W+x)*4; for(let c2=0;c2<4;c2++) P[i+c2]=(Q[u+c2]+2*Q[i+c2]+Q[d+c2])/4; }
-        }
+        const cr=tt=>{ const t2=tt*tt,t3=t2*tt; return [(-t3+2*t2-tt)/2,(3*t3-5*t2+2)/2,(-3*t3+4*t2+tt)/2,(t3-t2)/2]; };
+        const cl=i=>i<0?0:i>W-1?W-1:i;
+        const hx=new Int32Array(256*4), hw=new Float32Array(256*4), vy=new Int32Array(256*4), vw=new Float32Array(256*4);
+        for(let u=0;u<256;u++){ const f=(u+.5)/n+(A0-X0)-.5, i0=Math.floor(f), w=cr(f-i0); for(let k=0;k<4;k++){ hx[u*4+k]=cl(i0-1+k); hw[u*4+k]=w[k]; } }
+        for(let v=0;v<256;v++){ const f=(v+.5)/n+(B0-Y0)-.5, i0=Math.floor(f), w=cr(f-i0); for(let k=0;k<4;k++){ vy[v*4+k]=cl(i0-1+k); vw[v*4+k]=w[k]; } }
+        const H=new Float32Array(W*256*4);
+        for(let y=0;y<W;y++) for(let u=0;u<256;u++){ const o2=(y*256+u)*4; let r=0,g=0,b2=0,a2=0; for(let k=0;k<4;k++){ const i=(y*W+hx[u*4+k])*4, w=hw[u*4+k]; r+=P[i]*w; g+=P[i+1]*w; b2+=P[i+2]*w; a2+=P[i+3]*w; } H[o2]=r; H[o2+1]=g; H[o2+2]=b2; H[o2+3]=a2; }
         const out=ctx.createImageData(256,256), od=out.data;
-        for(let v=0;v<256;v++){
-          let fy=(v+.5)/n+(B0-Y0)-.5; fy=fy<0?0:fy>W-1.001?W-1.001:fy; const y0=Math.floor(fy), ty=fy-y0;
-          for(let u=0;u<256;u++){
-            let fx=(u+.5)/n+(A0-X0)-.5; fx=fx<0?0:fx>W-1.001?W-1.001:fx; const x0=Math.floor(fx), tx=fx-x0;
-            const i00=(y0*W+x0)*4, i10=i00+4, i01=i00+W*4, i11=i01+4;
-            const w00=(1-tx)*(1-ty), w10=tx*(1-ty), w01=(1-tx)*ty, w11=tx*ty;
-            const al=P[i00+3]*w00+P[i10+3]*w10+P[i01+3]*w01+P[i11+3]*w11; if(al<.02) continue;
-            const p=(v*256+u)*4;
-            od[p]=(P[i00]*w00+P[i10]*w10+P[i01]*w01+P[i11]*w11)/al;
-            od[p+1]=(P[i00+1]*w00+P[i10+1]*w10+P[i01+1]*w01+P[i11+1]*w11)/al;
-            od[p+2]=(P[i00+2]*w00+P[i10+2]*w10+P[i01+2]*w01+P[i11+2]*w11)/al;
-            let s=(al-.3)/.4; s=s<0?0:s>1?1:s; od[p+3]=255*s*s*(3-2*s);
-          }
+        for(let v=0;v<256;v++) for(let u=0;u<256;u++){
+          let r=0,g=0,b2=0,a2=0; for(let k=0;k<4;k++){ const i=(vy[v*4+k]*256+u)*4, w=vw[v*4+k]; r+=H[i]*w; g+=H[i+1]*w; b2+=H[i+2]*w; a2+=H[i+3]*w; }
+          if(a2<.02) continue; if(a2>1.2) a2=1.2;
+          const p=(v*256+u)*4, q=1/a2, cc=x=>x<0?0:x>255?255:x;
+          od[p]=cc(r*q); od[p+1]=cc(g*q); od[p+2]=cc(b2*q);
+          let s=(a2-.38)/.24; s=s<0?0:s>1?1:s; od[p+3]=255*s*s*(3-2*s);
         }
         ctx.putImageData(out,0,0); ok=true;
       }catch(e){}
