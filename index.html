@@ -682,6 +682,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px -a
 #status{top:calc(env(safe-area-inset-top) + 10px);left:10px;padding:8px 12px;font-size:12.5px;line-height:1.35;color:var(--dim);max-width:calc(100% - 80px)}
 #status b{color:var(--fg);font-weight:600}
 #status .warn{color:var(--fc)}
+#ver{position:absolute;z-index:1000;top:calc(env(safe-area-inset-top) + 64px);right:12px;font-size:12px;font-weight:700;letter-spacing:.04em;color:#cbd5e1;background:var(--panel);border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:4px 9px}
 #locate{top:calc(env(safe-area-inset-top) + 10px);right:10px;width:48px;height:48px;display:flex;align-items:center;justify-content:center;padding:0;color:var(--fg)}
 #locate.on{color:var(--accent)}
 #bar{left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom) + 10px);padding:10px 14px 12px}
@@ -719,6 +720,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px -a
 <div id="map"></div>
 <div id="scope" class="on"><div class="rings"></div><div class="cross"></div><div class="sweep"></div><div class="blip b1"></div><div class="blip b2"></div><div class="blip b3"></div><div id="scopeTxt">Loading radar…</div><div id="scopeBar"><i></i></div></div>
 <div id="status" class="chip">Locating…</div>
+<div id="ver"></div>
 <button id="locate" class="chip" aria-label="Center on my location">
 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg>
 </button>
@@ -756,7 +758,7 @@ const pad=(n,l=2)=>String(n).padStart(l,'0');
 const fmtT=d=>d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const stamp=d=>d.getUTCFullYear()+pad(d.getUTCMonth()+1)+pad(d.getUTCDate())+pad(d.getUTCHours())+pad(d.getUTCMinutes());
 
-const VER='v9'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
+const VER='v10'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
 let frames=[], layers=[], idx=0, playing=false, timer=null, initTime=null, builtAt=0, userTouched=false;
 
 
@@ -1000,6 +1002,7 @@ function maybeRefresh(){ if(Date.now()-builtAt>5*60000) build(); }
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) maybeRefresh(); });
 setInterval(maybeRefresh,60000);
 
+$('ver').textContent=VER;
 startGeo();
 setTimeout(()=>{ if(!lastFix){ $('status').dataset.loc='<span class="warn">No GPS fix yet.</span> Showing 27560. Tap ⌖. If no prompt: Settings › Privacy &amp; Security › Location Services › Safari Websites → While Using, Precise on.'; updateStatus(); } },8000);
 $('status').dataset.loc='Locating… (allow location if asked)';
