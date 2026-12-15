@@ -741,7 +741,7 @@ const pad=(n,l=2)=>String(n).padStart(l,'0');
 const fmtT=d=>d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const stamp=d=>d.getUTCFullYear()+pad(d.getUTCMonth()+1)+pad(d.getUTCDate())+pad(d.getUTCHours())+pad(d.getUTCMinutes());
 
-let motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
+const VER='v3'; let motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
 let frames=[], layers=[], idx=0, playing=false, timer=null, initTime=null, builtAt=0, userTouched=false;
 
 
@@ -749,7 +749,7 @@ const imgCache=new Map();
 function loadImg(url,cors){
   const k=url+(cors?'|c':'');
   let p=imgCache.get(k);
-  if(!p){ p=new Promise(res=>{const im=new Image(); if(cors) im.crossOrigin='anonymous'; im.onload=()=>res(im); im.onerror=()=>res(null); im.src=url;}); imgCache.set(k,p); }
+  if(!p){ p=new Promise(res=>{const im=new Image(); if(cors) im.crossOrigin='anonymous'; const to=setTimeout(()=>res(null),cors?7000:20000); im.onload=()=>{clearTimeout(to);res(im);}; im.onerror=()=>{clearTimeout(to);res(null);}; im.src=url;}); imgCache.set(k,p); }
   return p;
 }
 const NOW_NAME='nexrad-n0q-900913';
@@ -777,6 +777,9 @@ function ssd(A,B,W,H,sx,sy){
 }
 function down(M,W,f){ const w=W/f, O=new Float32Array(w*w); for(let y=0;y<W;y++) for(let x=0;x<W;x++) O[((y/f)|0)*w+((x/f)|0)]+=M[y*W+x]; for(let i=0;i<O.length;i++) O[i]/=f*f; return O; }
 async function getMotion(lat,lon){
+  return Promise.race([getMotion0(lat,lon),new Promise(r=>setTimeout(()=>r(null),15000))]);
+}
+async function getMotion0(lat,lon){
   try{
     const n=128, r=lat*Math.PI/180;
     const cx=Math.floor((lon+180)/360*n), cy=Math.floor((1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*n);
@@ -809,7 +812,8 @@ const COMP=['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','
 
 async function getInit(){
   try{
-    const r=await fetch(INIT_JSON+'?t='+Date.now(),{cache:'no-store'});
+    const ac=new AbortController(); setTimeout(()=>ac.abort(),5000);
+    const r=await fetch(INIT_JSON+'?t='+Date.now(),{cache:'no-store',signal:ac.signal});
     const j=await r.json();
     const d=new Date(j.model_init_utc);
     if(!isNaN(d)) return {d,guess:false};
@@ -831,10 +835,15 @@ async function build(){
     frames.push({t:new Date(now.getTime()-a*60000), kind:'obs', url:TILE+name+'/{z}/{x}/{y}.png', now:a===0});
   });
   const loc = lastFix ? {lat:lastFix.latitude,lon:lastFix.longitude} : {lat:map.getCenter().lat,lon:map.getCenter().lng};
-  const mot = await getMotion(loc.lat,loc.lon);
+  buildStarted=true;
+  if(Date.now()-motionCache.t>10*60000){
+    motionCache.t=Date.now(); motionCache.done=false;
+    getMotion(loc.lat,loc.lon).then(m=>{ motionCache.m=m; motionCache.done=true; if(m&&!m.none) build(); else updateStatus(); });
+  }
+  const mot = motionCache.m;
   const useNC = mot && !mot.none && mot.mph<120;
   motionInfo = useNC ? `Nowcast: echoes moving ${Math.round(mot.mph)} mph toward ${COMP[Math.round(mot.brg/22.5)%16]}`
-             : (mot&&mot.none ? 'Nowcast: no echoes to track · HRRR model' : 'Nowcast unavailable · HRRR model');
+             : (mot&&mot.none ? 'Nowcast: no echoes to track · HRRR model' : (motionCache.done ? 'Nowcast unavailable · HRRR model' : 'Nowcast: measuring motion…'));
   let t=Math.ceil(now.getTime()/(FC_STEP*60000))*FC_STEP*60000;
   if(t<=now.getTime()+60000) t+=FC_STEP*60000;
   for(; t<=now.getTime()+FC_SPAN*60000; t+=FC_STEP*60000){
@@ -909,11 +918,12 @@ function updateStatus(guess){
   } else parts.push($('status').dataset.loc||'Locating…');
   if(initTime) parts.push('Model run '+fmtT(initTime)+(guess?' (est.)':''));
   if(motionInfo) parts.push(motionInfo);
-  parts.push('Updated '+fmtT(new Date(builtAt)));
+  parts.push('Updated '+fmtT(new Date(builtAt))+' · '+VER);
   $('status').innerHTML=parts.join('<br>');
 }
 function onPos(p){
-  lastFix=p.coords; if(p.coords.accuracy<=500) firstFixRes();
+  const firstEver=!lastFix; lastFix=p.coords; if(p.coords.accuracy<=500) firstFixRes();
+  if(firstEver && buildStarted){ motionCache.t=0; build(); }
   const ll=[p.coords.latitude,p.coords.longitude];
   if(!me){
     me=L.marker(ll,{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[18,18]}),interactive:false,zIndexOffset:1000}).addTo(map);
@@ -948,7 +958,10 @@ document.addEventListener('visibilitychange',()=>{ if(!document.hidden) maybeRef
 setInterval(maybeRefresh,60000);
 
 startGeo();
-Promise.race([firstFix,new Promise(r=>setTimeout(r,4000))]).then(()=>build()).then(()=>{ setPlay(true); });
+$('status').dataset.loc='Locating… (allow location if asked)';
+window.addEventListener('error',e=>{ $('status').innerHTML='<span class="warn">Error: '+(e.message||'unknown')+'</span>'; });
+window.addEventListener('unhandledrejection',e=>{ $('status').innerHTML='<span class="warn">Error: '+((e.reason&&e.reason.message)||e.reason)+'</span>'; });
+Promise.race([firstFix,new Promise(r=>setTimeout(r,2500))]).then(()=>build()).then(()=>{ setPlay(true); }).catch(e=>{ $('status').innerHTML='<span class="warn">Build failed: '+(e&&e.message||e)+'</span>'; });
 })();
 </script>
 </body>
