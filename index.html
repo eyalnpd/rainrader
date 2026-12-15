@@ -762,7 +762,7 @@ const pad=(n,l=2)=>String(n).padStart(l,'0');
 const fmtT=d=>d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
 const stamp=d=>d.getUTCFullYear()+pad(d.getUTCMonth()+1)+pad(d.getUTCDate())+pad(d.getUTCHours())+pad(d.getUTCMinutes());
 
-const VER='v12'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
+const VER='v14'; let radarInfo='', motionCache={m:null,t:0,done:false}, buildStarted=false, motionInfo='', userPlay=true, loading=true, forced=false, loadTO=null;
 let frames=[], layers=[], idx=0, playing=false, timer=null, initTime=null, builtAt=0, userTouched=false;
 
 
@@ -798,6 +798,28 @@ const NC=L.GridLayer.extend({
         }
         ctx.putImageData(id,0,0);
       }catch(e){} }
+      done(null,cv);
+    });
+    return cv;
+  }
+});
+const SM=L.GridLayer.extend({
+  createTile(c,done){
+    const cv=document.createElement('canvas'); cv.width=cv.height=256;
+    const ctx=cv.getContext('2d'), o=this.options, S=o.srcZoom, d=c.z-S;
+    const url=(z,x,y)=>TILE_S.replace('{s}',String(1+((x+y)%3)))+o.name+'/'+z+'/'+x+'/'+y+'.png';
+    if(d<=0){ loadImg(url(c.z,c.x,c.y),false).then(im=>{ if(im) ctx.drawImage(im,0,0); done(null,cv); }); return cv; }
+    const n=Math.pow(2,d), sz=256/n, ax0=c.x*sz-1, ay0=c.y*sz-1, sw=sz+2;
+    const tx0=Math.floor(ax0/256), tx1=Math.floor((ax0+sw-1)/256), ty0=Math.floor(ay0/256), ty1=Math.floor((ay0+sw-1)/256);
+    const reg=document.createElement('canvas'); reg.width=reg.height=sw; const rx=reg.getContext('2d'); const jobs=[];
+    for(let tx=tx0;tx<=tx1;tx++) for(let ty=ty0;ty<=ty1;ty++){
+      jobs.push(loadImg(url(S,tx,ty),false).then(im=>{ if(im) rx.drawImage(im,tx*256-ax0,ty*256-ay0); }));
+    }
+    Promise.all(jobs).then(()=>{
+      ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+      let srcC=reg, w=sw;
+      if(o.soft){ const tc=document.createElement('canvas'); tc.width=tc.height=Math.max(4,Math.round(sw/2)); const tx=tc.getContext('2d'); tx.imageSmoothingEnabled=true; tx.imageSmoothingQuality='high'; tx.drawImage(reg,0,0,sw,sw,0,0,tc.width,tc.height); srcC=tc; w=tc.width; }
+      ctx.drawImage(srcC,0,0,w,w,-n,-n,256+2*n,256+2*n);
       done(null,cv);
     });
     return cv;
@@ -892,7 +914,7 @@ async function build(){
     frames.push({t:new Date(now.getTime()), kind:'obs', tower:true, lead:0, vx:0, vy:0, src:srcName, now:true});
   } else OBS_AGES.forEach(a=>{
     const name = a===0 ? 'nexrad-n0q-900913' : 'nexrad-n0q-900913-m'+pad(a)+'m';
-    frames.push({t:new Date(now.getTime()-a*60000), kind:'obs', url:TILE_S+name+'/{z}/{x}/{y}.png', now:a===0});
+    frames.push({t:new Date(now.getTime()-a*60000), kind:'obs', name:name, now:a===0});
   });
   buildStarted=true; imgCache.clear();
   if(Date.now()-motionCache.t>10*60000){
@@ -911,12 +933,12 @@ async function build(){
     if(useNC && lead<=NC_MAX){ frames.push({t:new Date(t), kind:'nc', lead:lead+3, vx:mot.vx, vy:mot.vy, src:srcName}); continue; }
     const F=Math.round((t-initTime.getTime())/60000);
     if(F<0) continue; if(F>1080) break;
-    frames.push({t:new Date(t), kind:'fc', url:TILE_S+'hrrr::REFD-F'+pad(F,4)+'-'+stamp(initTime)+'/{z}/{x}/{y}.png'});
+    frames.push({t:new Date(t), kind:'fc', name:'hrrr::REFD-F'+pad(F,4)+'-'+stamp(initTime)});
   }
   frames.forEach(f=>{
     const base={pane:'radar',updateWhenZooming:false,opacity:0,zIndex:400,maxNativeZoom:(f.kind==='nc'||f.tower)?9:11,maxZoom:14,keepBuffer:0,updateWhenIdle:true,className:'radar '+(f.kind==='nc'?'ncl':f.kind==='fc'?'fcl':'')};
     const l = (f.kind==='nc'||f.tower) ? new NC(Object.assign(base,{vx:f.vx,vy:f.vy,lead:f.lead,src:f.src,clean:true}))
-                            : L.tileLayer(f.url,Object.assign(base,{detectRetina:f.kind==='obs',subdomains:'123',errorTileUrl:''}));
+                            : new SM(Object.assign(base,{name:f.name,srcZoom:f.kind==='fc'?6:7,soft:f.kind==='fc',maxNativeZoom:9}));
     l._rdy=false;
     l.on('loading',()=>{l._rdy=false; if(!loading) armTimeout(); refreshLoad();});
     l.on('load',()=>{l._rdy=true; refreshLoad();});
@@ -949,9 +971,9 @@ function tick(){
   if(!playing) return;
   const nx=idx>=frames.length-1?0:idx+1;
   show(nx);
-  timer=setTimeout(tick, nx===frames.length-1?1600:550);
+  timer=setTimeout(tick, nx===frames.length-1?2200:900);
 }
-function runAnim(on){ playing=on; $('play').textContent=userPlay?'❚❚':'▶'; clearTimeout(timer); if(on) timer=setTimeout(tick,550); }
+function runAnim(on){ playing=on; $('play').textContent=userPlay?'❚❚':'▶'; clearTimeout(timer); if(on) timer=setTimeout(tick,900); }
 function setPlay(p){ userPlay=p; runAnim(p&&!loading); }
 function armTimeout(){ clearTimeout(loadTO); forced=false; loadTO=setTimeout(()=>{forced=true;refreshLoad();},15000); }
 function refreshLoad(){
@@ -991,7 +1013,7 @@ function onPos(p){
     me=L.marker(ll,{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[18,18]}),interactive:false,zIndexOffset:1000}).addTo(map);
     acc=L.circle(ll,{radius:p.coords.accuracy,color:'#3b82f6',weight:1,fillColor:'#3b82f6',fillOpacity:.12,interactive:false}).addTo(map);
   } else { me.setLatLng(ll); acc.setLatLng(ll); acc.setRadius(p.coords.accuracy); }
-  if(!centered && (p.coords.accuracy<=150 || !best)){ best=p.coords.accuracy; map.setView(ll,12); }
+  if(!centered && (p.coords.accuracy<=150 || !best)){ best=p.coords.accuracy; map.setView(ll,11); }
   if(p.coords.accuracy<=150) centered=true;
   else if(best===null||p.coords.accuracy<best){ best=p.coords.accuracy; }
   if(follow && centered) map.panTo(ll,{animate:true,duration:.4});
@@ -1010,7 +1032,7 @@ function startGeo(){
 map.on('dragstart',()=>{follow=false;$('locate').classList.remove('on');});
 $('locate').addEventListener('click',()=>{
   follow=true; $('locate').classList.add('on');
-  if(lastFix) map.setView([lastFix.latitude,lastFix.longitude],Math.max(map.getZoom(),12));
+  if(lastFix) map.setView([lastFix.latitude,lastFix.longitude],Math.max(map.getZoom(),11));
   else if(navigator.geolocation){ $('status').dataset.loc='Requesting location…'; updateStatus(); navigator.geolocation.getCurrentPosition(onPos,onErr,{enableHighAccuracy:true,timeout:20000,maximumAge:0}); }
 });
 
