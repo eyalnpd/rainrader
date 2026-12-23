@@ -30,7 +30,7 @@
   <div id="mapwrap">
     <div id="map"></div>
     <button id="locate" type="button">My location</button>
-    <div id="version">beta v0.01.0</div>
+    <div id="version">beta v0.01.1</div>
   </div>
   <div id="bar">
     <div id="clock"><div id="time">--:--</div><div id="offset">Now</div></div>
@@ -54,9 +54,10 @@ const map = L.map('map', { center: RDU, zoom: 8, minZoom: 4, maxZoom: 11, zoomCo
 map.createPane('radar').style.zIndex = 300;
 map.createPane('labels').style.zIndex = 450;
 map.getPane('labels').style.pointerEvents = 'none';
-const cartoAttr = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a> | Radar: NWS via <a href="https://mesonet.agron.iastate.edu/">Iowa State IEM</a>';
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png', { attribution: cartoAttr, subdomains: 'abcd' }).addTo(map);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png', { pane: 'labels', subdomains: 'abcd' }).addTo(map);
+const cartoAttr = 'Map: Esri | Radar: NWS via <a href="https://mesonet.agron.iastate.edu/">Iowa State IEM</a>';
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
+L.tileLayer(ESRI + 'World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', { attribution: cartoAttr, maxNativeZoom: 16 }).addTo(map);
+L.tileLayer(ESRI + 'World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { pane: 'labels', maxNativeZoom: 16 }).addTo(map);
 const dot = L.circleMarker(RDU, { radius: 8, color: '#fff', weight: 3, fillColor: '#378add', fillOpacity: 1 }).addTo(map).bindTooltip('RDU');
 
 const pad = (n, w) => String(n).padStart(w, '0');
