@@ -11,12 +11,14 @@
   #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
   #map { flex: 1; min-height: 0; background: #dce8d2; }
   #bar { display: flex; align-items: center; gap: 14px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: #2c2c2c; color: #efefef; }
-  #clock { min-width: 108px; }
+  #clock { min-width: 92px; }
+  #nowbtn { background: #444; color: #b5d4f4; border: 0; border-radius: 6px; font-size: 14px; padding: 9px 12px; cursor: pointer; }
+  #ends { position: relative; display: flex; justify-content: space-between; font-size: 11px; color: #b3b3b3; margin-top: 4px; height: 14px; }
   #time { font-size: 20px; font-weight: 500; }
   #offset { font-size: 12px; color: #b3b3b3; }
-  #track { flex: 1; position: relative; padding-top: 16px; }
-  #nowmark { position: absolute; top: 0; font-size: 11px; color: #b5d4f4; transform: translateX(-50%); }
-  #nowline { position: absolute; top: 14px; bottom: 0; width: 2px; background: #378add; transform: translateX(-50%); }
+  #track { flex: 1; position: relative; padding-top: 6px; min-width: 0; }
+  #nowmark { position: absolute; top: 0; color: #b5d4f4; transform: translateX(-50%); }
+  #nowline { position: absolute; top: 0; height: 30px; width: 2px; background: #378add; transform: translateX(-50%); }
   #slider { width: 100%; margin: 0; position: relative; accent-color: #ffffff; }
   #play { width: 40px; height: 40px; border-radius: 50%; border: 0; background: #378add; color: #fff; font-size: 16px; cursor: pointer; }
   #locate { position: absolute; top: 14px; right: 14px; z-index: 1000; padding: 8px 14px; font-size: 14px; background: #fff; color: #2c2c2c; border: 1px solid #b3b3b3; border-radius: 4px; cursor: pointer; }
@@ -30,13 +32,15 @@
   <div id="mapwrap">
     <div id="map"></div>
     <button id="locate" type="button">My location</button>
-    <div id="version">beta v0.01.2</div>
+    <div id="version">beta v0.02.0</div>
   </div>
   <div id="bar">
     <div id="clock"><div id="time">--:--</div><div id="offset">Now</div></div>
+    <button id="nowbtn" type="button">Now</button>
     <div id="track">
-      <div id="nowmark">Now</div><div id="nowline"></div>
-      <input id="slider" type="range" min="0" max="18" step="1" value="10" aria-label="Radar time">
+      <div id="nowline"></div>
+      <input id="slider" type="range" min="0" max="28" step="1" value="10" aria-label="Radar time">
+      <div id="ends"><span>&minus;50 min</span><span id="nowmark">Now</span><span>+12 hr</span></div>
     </div>
     <button id="play" type="button" aria-label="Play">&#9654;</button>
   </div>
@@ -46,7 +50,8 @@
 const RDU = [35.8776, -78.7875];
 const IEM = 'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/';
 const PAST = 10;          // 5-minute steps back (50 min)
-const FUTURE = 8;         // 15-minute steps ahead (2 hours)
+const FUTURE = 8;         // 15-minute steps ahead (2 hours), then hourly
+const FUTURE_HOURS = 12;  // how far ahead the slider reaches
 const FRAME_MS = 700;     // animation speed
 const RADAR_OPACITY = 0.7;
 
@@ -82,6 +87,11 @@ function buildFrames() {
   for (let i = 0; i < FUTURE; i++) {
     const t = next15 + i * 900000;
     frames.push({ t, name: 'hrrr::REFD-F' + pad((t - init) / 60000, 4) + '-' + stamp, q: '', future: true });
+  }
+  const last15 = next15 + (FUTURE - 1) * 900000;
+  for (let t = Math.floor(last15 / 3600000) * 3600000 + 3600000; t <= base + FUTURE_HOURS * 3600000; t += 3600000) {
+    const F = (t - init) / 60000;
+    if (F <= 1080) frames.push({ t, name: 'hrrr::REFD-F' + pad(F, 4) + '-' + stamp, q: '', future: true });
   }
   frames.forEach(f => {
     f.layer = L.tileLayer(IEM + f.name + '/{z}/{x}/{y}.png' + f.q, { pane: 'radar', opacity: 0, maxNativeZoom: 10, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 0 });
@@ -133,6 +143,7 @@ async function refresh() {
   } catch (e) { hrrrInit = 0; }
   buildFrames();
 }
+$('nowbtn').addEventListener('click', () => { stop(); current = PAST; refresh(); });
 refresh();
 setInterval(() => { if (!timer) { current = Math.min(current, PAST); refresh(); } }, 300000);
 </script>
