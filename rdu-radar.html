@@ -30,7 +30,7 @@
   <div id="mapwrap">
     <div id="map"></div>
     <button id="locate" type="button">My location</button>
-    <div id="version">beta v0.01.1</div>
+    <div id="version">beta v0.01.2</div>
   </div>
   <div id="bar">
     <div id="clock"><div id="time">--:--</div><div id="offset">Now</div></div>
@@ -50,7 +50,7 @@ const FUTURE = 8;         // 15-minute steps ahead (2 hours)
 const FRAME_MS = 700;     // animation speed
 const RADAR_OPACITY = 0.7;
 
-const map = L.map('map', { center: RDU, zoom: 8, minZoom: 4, maxZoom: 11, zoomControl: true });
+const map = L.map('map', { center: RDU, zoom: 8, minZoom: 4, maxZoom: 11, zoomControl: true, fadeAnimation: false });
 map.createPane('radar').style.zIndex = 300;
 map.createPane('labels').style.zIndex = 450;
 map.getPane('labels').style.pointerEvents = 'none';
@@ -84,7 +84,7 @@ function buildFrames() {
     frames.push({ t, name: 'hrrr::REFD-F' + pad((t - init) / 60000, 4) + '-' + stamp, q: '', future: true });
   }
   frames.forEach(f => {
-    f.layer = L.tileLayer(IEM + f.name + '/{z}/{x}/{y}.png' + f.q, { pane: 'radar', opacity: 0, maxNativeZoom: 10, updateWhenIdle: true, keepBuffer: 1 }).addTo(map);
+    f.layer = L.tileLayer(IEM + f.name + '/{z}/{x}/{y}.png' + f.q, { pane: 'radar', opacity: 0, maxNativeZoom: 10, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 0 });
   });
   $('slider').max = frames.length - 1;
   const pct = PAST / (frames.length - 1) * 100;
@@ -94,7 +94,12 @@ function buildFrames() {
 
 function show(i) {
   current = i;
-  frames.forEach((f, k) => f.layer.setOpacity(k === i ? RADAR_OPACITY : 0));
+  // Memory guard: only the visible frame stays on the map unless the loop is playing
+  frames.forEach((f, k) => {
+    if (k === i) { if (!map.hasLayer(f.layer)) f.layer.addTo(map); f.layer.setOpacity(RADAR_OPACITY); }
+    else if (timer) { if (!map.hasLayer(f.layer)) f.layer.addTo(map); f.layer.setOpacity(0); }
+    else if (map.hasLayer(f.layer)) map.removeLayer(f.layer);
+  });
   const f = frames[i];
   $('slider').value = i;
   $('time').textContent = new Date(f.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -104,7 +109,8 @@ function show(i) {
 }
 
 $('slider').addEventListener('input', e => { stop(); show(+e.target.value); });
-function stop() { clearInterval(timer); timer = null; $('play').innerHTML = '&#9654;'; $('play').setAttribute('aria-label', 'Play'); }
+function stop() { clearInterval(timer); timer = null; $('play').innerHTML = '&#9654;'; $('play').setAttribute('aria-label', 'Play'); if (frames.length) show(current); }
+map.on('zoomstart', () => { if (timer) stop(); });
 $('play').addEventListener('click', () => {
   if (timer) return stop();
   $('play').innerHTML = '&#10074;&#10074;'; $('play').setAttribute('aria-label', 'Pause');
