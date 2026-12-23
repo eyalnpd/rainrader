@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>RDU Radar</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #2c2c2c; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  #map { flex: 1; min-height: 0; background: #dce8d2; }
+  #bar { display: flex; align-items: center; gap: 14px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: #2c2c2c; color: #efefef; }
+  #clock { min-width: 108px; }
+  #time { font-size: 20px; font-weight: 500; }
+  #offset { font-size: 12px; color: #b3b3b3; }
+  #track { flex: 1; position: relative; padding-top: 16px; }
+  #nowmark { position: absolute; top: 0; font-size: 11px; color: #b5d4f4; transform: translateX(-50%); }
+  #nowline { position: absolute; top: 14px; bottom: 0; width: 2px; background: #378add; transform: translateX(-50%); }
+  #slider { width: 100%; margin: 0; position: relative; accent-color: #ffffff; }
+  #play { width: 40px; height: 40px; border-radius: 50%; border: 0; background: #378add; color: #fff; font-size: 16px; cursor: pointer; }
+  #locate { position: absolute; top: 14px; right: 14px; z-index: 1000; padding: 8px 14px; font-size: 14px; background: #fff; color: #2c2c2c; border: 1px solid #b3b3b3; border-radius: 4px; cursor: pointer; }
+  #version { position: absolute; right: 10px; bottom: 6px; z-index: 1000; font-size: 11px; color: #444; background: rgba(255,255,255,.7); padding: 1px 6px; border-radius: 3px; }
+  #mapwrap { position: relative; flex: 1; min-height: 0; display: flex; }
+  .leaflet-control-attribution { margin-right: 96px !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="mapwrap">
+    <div id="map"></div>
+    <button id="locate" type="button">My location</button>
+    <div id="version">beta v0.01.0</div>
+  </div>
+  <div id="bar">
+    <div id="clock"><div id="time">--:--</div><div id="offset">Now</div></div>
+    <div id="track">
+      <div id="nowmark">Now</div><div id="nowline"></div>
+      <input id="slider" type="range" min="0" max="18" step="1" value="10" aria-label="Radar time">
+    </div>
+    <button id="play" type="button" aria-label="Play">&#9654;</button>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const RDU = [35.8776, -78.7875];
+const IEM = 'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/';
+const PAST = 10;          // 5-minute steps back (50 min)
+const FUTURE = 8;         // 15-minute steps ahead (2 hours)
+const FRAME_MS = 700;     // animation speed
+const RADAR_OPACITY = 0.7;
+
+const map = L.map('map', { center: RDU, zoom: 8, minZoom: 4, maxZoom: 11, zoomControl: true });
+map.createPane('radar').style.zIndex = 300;
+map.createPane('labels').style.zIndex = 450;
+map.getPane('labels').style.pointerEvents = 'none';
+const cartoAttr = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a> | Radar: NWS via <a href="https://mesonet.agron.iastate.edu/">Iowa State IEM</a>';
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png', { attribution: cartoAttr, subdomains: 'abcd' }).addTo(map);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png', { pane: 'labels', subdomains: 'abcd' }).addTo(map);
+const dot = L.circleMarker(RDU, { radius: 8, color: '#fff', weight: 3, fillColor: '#378add', fillOpacity: 1 }).addTo(map).bindTooltip('RDU');
+
+const pad = (n, w) => String(n).padStart(w, '0');
+const $ = id => document.getElementById(id);
+let frames = [], current = PAST, timer = null;
+
+function buildFrames() {
+  frames.forEach(f => map.removeLayer(f.layer));
+  frames = [];
+  const now = Date.now();
+  const bust = Math.floor(now / 300000);
+  const base = Math.floor(now / 300000) * 300000;       // latest 5-minute mark
+  for (let i = PAST; i >= 1; i--) {
+    frames.push({ t: base - i * 300000, name: 'nexrad-n0q-900913-m' + pad(i * 5, 2) + 'm', q: '?' + bust });
+  }
+  frames.push({ t: base, name: 'nexrad-n0q-900913', q: '?' + bust, now: true });
+  // HRRR model run that started 2+ hours ago, so its forecast frames are ready
+  const init = hrrrInit || Math.floor((now - 4 * 3600000) / 3600000) * 3600000;
+  const d = new Date(init);
+  const stamp = d.getUTCFullYear() + pad(d.getUTCMonth() + 1, 2) + pad(d.getUTCDate(), 2) + pad(d.getUTCHours(), 2) + '00';
+  const next15 = Math.ceil((now + 60000) / 900000) * 900000;
+  for (let i = 0; i < FUTURE; i++) {
+    const t = next15 + i * 900000;
+    frames.push({ t, name: 'hrrr::REFD-F' + pad((t - init) / 60000, 4) + '-' + stamp, q: '', future: true });
+  }
+  frames.forEach(f => {
+    f.layer = L.tileLayer(IEM + f.name + '/{z}/{x}/{y}.png' + f.q, { pane: 'radar', opacity: 0, maxNativeZoom: 10, updateWhenIdle: true, keepBuffer: 1 }).addTo(map);
+  });
+  $('slider').max = frames.length - 1;
+  const pct = PAST / (frames.length - 1) * 100;
+  $('nowmark').style.left = $('nowline').style.left = 'calc(9px + (100% - 18px) * ' + pct / 100 + ')';
+  show(Math.min(current, frames.length - 1));
+}
+
+function show(i) {
+  current = i;
+  frames.forEach((f, k) => f.layer.setOpacity(k === i ? RADAR_OPACITY : 0));
+  const f = frames[i];
+  $('slider').value = i;
+  $('time').textContent = new Date(f.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const mins = Math.round((f.t - frames[PAST].t) / 60000);
+  const a = Math.abs(mins), h = Math.floor(a / 60), m = a % 60;
+  $('offset').textContent = f.now ? 'Now' : (mins < 0 ? '\u2212 ' : '+ ') + h + ' hr ' + m + ' min' + (f.future ? ' \u00b7 forecast' : '');
+}
+
+$('slider').addEventListener('input', e => { stop(); show(+e.target.value); });
+function stop() { clearInterval(timer); timer = null; $('play').innerHTML = '&#9654;'; $('play').setAttribute('aria-label', 'Play'); }
+$('play').addEventListener('click', () => {
+  if (timer) return stop();
+  $('play').innerHTML = '&#10074;&#10074;'; $('play').setAttribute('aria-label', 'Pause');
+  timer = setInterval(() => show((current + 1) % frames.length), FRAME_MS);
+});
+$('locate').addEventListener('click', () => {
+  if (!navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(p => {
+    const ll = [p.coords.latitude, p.coords.longitude];
+    dot.setLatLng(ll).setTooltipContent('You');
+    map.setView(ll, 9);
+  }, () => { $('locate').textContent = 'Location unavailable'; });
+});
+
+let hrrrInit = 0;
+async function refresh() {
+  try {
+    const r = await fetch('https://mesonet.agron.iastate.edu/data/gis/images/4326/hrrr/refd_1080.json?' + Date.now());
+    hrrrInit = Date.parse((await r.json()).model_init_utc) || 0;
+  } catch (e) { hrrrInit = 0; }
+  buildFrames();
+}
+refresh();
+setInterval(() => { if (!timer) { current = Math.min(current, PAST); refresh(); } }, 300000);
+</script>
+</body>
+</html>
